@@ -8,6 +8,7 @@ Fill model
     limit       fills immediately if marketable, else rests; fills when a later bar trades through
     stop        triggers when a bar trades through the stop, fills at stop (or the open on a gap) +/- slippage
     stop_loss / take_profit on an entry create an OCO pair of exit orders once the entry fills
+                (exit orders shrink or cancel so they never exceed the position they protect)
 Commission and slippage come from config "costs".
 """
 
@@ -231,10 +232,6 @@ class PaperBroker(Broker):
                 realized = (px - pos["avg_price"]) * closed * (1 if old > 0 else -1)
                 if abs(new) < 1e-12:
                     del self.state["positions"][o["symbol"]]
-                    # flat: attached exit orders for this symbol are no longer needed
-                    for c in self.state["orders"]:
-                        if c is not o and c["symbol"] == o["symbol"] and c.get("parent_id") and c["status"] == "open":
-                            c["status"] = "cancelled"
                 elif new * old > 0:
                     pos["qty"] = new
                 else:
@@ -261,6 +258,29 @@ class PaperBroker(Broker):
             if o.get("take_profit"):
                 self._child(o, {"symbol": o["symbol"], "side": exit_side, "qty": qty, "type": "limit",
                                 "limit_price": o["take_profit"], "tag": "take_profit"}, group)
+        self._fit_exits(o["symbol"])
+
+    def _fit_exits(self, symbol: str) -> None:
+        """Keep attached exit orders within the open position.
+
+        An exit larger than the position would open a new one in the opposite direction when it
+        fills. The newest bracket keeps its size first, so a partial close comes out of the oldest.
+        """
+        held = self.state["positions"].get(symbol, {}).get("qty", 0)
+        closing_side = "sell" if held > 0 else "buy"
+        groups: Dict[str, List[Dict]] = {}
+        for c in self.state["orders"]:
+            if c["symbol"] == symbol and c.get("parent_id") and c["status"] == "open":
+                groups.setdefault(c["oco_group"], []).append(c)
+        left = abs(held)
+        for exits in reversed(list(groups.values())):
+            qty = round(min(exits[0]["qty"], left if exits[0]["side"] == closing_side else 0), 12)
+            left -= qty
+            for c in exits:
+                if qty <= 0:
+                    c["status"] = "cancelled"
+                elif qty < c["qty"]:
+                    c["qty"] = int(qty) if float(qty).is_integer() else qty
 
     def _child(self, parent: Dict, spec: Dict, group: str) -> None:
         c = normalize_order(spec)

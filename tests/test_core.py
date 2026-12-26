@@ -431,6 +431,58 @@ class TestPaperBroker(unittest.TestCase):
         self.assertEqual(self.b.orders(open_only=True), [])
         self.assertEqual(self.b.positions(), [])
 
+    def _open_exits(self):
+        return sorted((o["tag"], o["side"], o["qty"]) for o in self.b.orders(open_only=True))
+
+    def _bracket_buy(self, qty, stop=95, target=110):
+        self.b.place({"symbol": "AAA", "side": "buy", "qty": qty, "type": "market",
+                      "stop_loss": stop, "take_profit": target})
+
+    def test_partial_close_shrinks_exits(self):
+        self._bracket_buy(10)
+        self.b.place({"symbol": "AAA", "side": "sell", "qty": 4, "type": "market"})
+        self.assertEqual(self._open_exits(), [("stop_loss", "sell", 6), ("take_profit", "sell", 6)])
+        self.bar["AAA"] = {"open": 98, "high": 98, "low": 94, "close": 95, "date": "2024-01-03"}
+        self.b.process()
+        self.assertEqual(self.b.positions(), [])
+
+    def test_reversing_the_position_cancels_old_exits(self):
+        self._bracket_buy(10)
+        self.b.place({"symbol": "AAA", "side": "sell", "qty": 15, "type": "market"})
+        self.assertEqual(self._open_exits(), [])
+        self.bar["AAA"] = {"open": 111, "high": 112, "low": 110, "close": 111, "date": "2024-01-03"}
+        self.assertEqual(self.b.process(), [])
+        self.assertEqual(self.b.positions()[0]["qty"], -5)
+
+    def test_reversal_bracket_covers_only_the_new_position(self):
+        self._bracket_buy(10)
+        self.b.place({"symbol": "AAA", "side": "sell", "qty": 15, "type": "market",
+                      "stop_loss": 105, "take_profit": 90})
+        self.assertEqual(self._open_exits(), [("stop_loss", "buy", 5), ("take_profit", "buy", 5)])
+
+    def test_partial_close_trims_oldest_bracket_first(self):
+        self._bracket_buy(10, stop=95)
+        self._bracket_buy(10, stop=96)
+        self.b.place({"symbol": "AAA", "side": "sell", "qty": 12, "type": "market"})
+        stops = [(o["stop_price"], o["qty"]) for o in self.b.orders(open_only=True) if o["tag"] == "stop_loss"]
+        self.assertEqual(stops, [(96, 8)])
+
+    def test_one_bracket_filling_leaves_the_other_intact(self):
+        self._bracket_buy(10, stop=90)
+        self._bracket_buy(5, stop=95)
+        self.bar["AAA"] = {"open": 98, "high": 98, "low": 94, "close": 95, "date": "2024-01-03"}
+        self.b.process()
+        self.assertEqual(self._open_exits(), [("stop_loss", "sell", 10), ("take_profit", "sell", 10)])
+        self.assertEqual(self.b.positions()[0]["qty"], 10)
+
+    def test_fractional_partial_close(self):
+        self._bracket_buy(0.3)
+        self.b.place({"symbol": "AAA", "side": "sell", "qty": 0.1, "type": "market"})
+        self.assertEqual(self._open_exits(), [("stop_loss", "sell", 0.2), ("take_profit", "sell", 0.2)])
+        self.bar["AAA"] = {"open": 98, "high": 98, "low": 94, "close": 95, "date": "2024-01-03"}
+        self.b.process()
+        self.assertEqual(self.b.positions(), [])
+
     def test_validation(self):
         with self.assertRaises(BrokerError):
             normalize_order({"symbol": "A", "side": "buy", "qty": 1, "type": "limit"})

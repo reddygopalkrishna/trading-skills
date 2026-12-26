@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Paper broker:** attached stop/target orders now shrink or cancel when the position is partly closed or
+  reversed. Before, they kept their original size and could open a position in the opposite direction.
+
 ## 0.3.0 - 2026-11-14
 
 21 skills. F&O analysis and four more Indian brokers.
